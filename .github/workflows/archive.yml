@@ -1,0 +1,46 @@
+name: Archive episodes 41 to 80
+
+# Permanent home of Liuwa Pod episodes 41 to 80. liuwa-pod-audio serves only the newest episodes (a GitHub Pages site
+# holds about 1 GB), so each episode is also copied here from its release there. The feed builder on the desk
+# (build_feed.py) points older episodes here. When this range is full, nothing more happens.
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copy missing episodes from the releases and serve them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SRC=liuwatech/liuwa-pod-audio; work=$(mktemp -d)
+          if git fetch -q --depth 1 origin audio 2>/dev/null; then git archive FETCH_HEAD | tar -x -C "$work"; fi
+          new=0
+          gh api "repos/$SRC/releases?per_page=100" --paginate --jq '.[]|.tag_name as $t|.assets[]|select(.name|endswith(".mp3"))|[$t,.name,(.size|tostring)]|@tsv' > list.tsv
+          while IFS=$'\t' read -r tag name size; do
+            [[ "$tag" =~ ^ep([0-9]+)$ ]] || continue
+            n=${BASH_REMATCH[1]}; { [ "$n" -ge 41 ] && [ "$n" -le 80 ]; } || continue
+            if [ -f "$work/$name" ] && [ "$(stat -c %s "$work/$name")" = "$size" ]; then continue; fi
+            curl -fsSL --retry 3 -o "$work/$name" "https://github.com/$SRC/releases/download/$tag/$name"
+            [ "$(stat -c %s "$work/$name")" = "$size" ] || { echo "::error::$name has the wrong size"; exit 1; }
+            new=$((new+1))
+          done < list.tsv
+          echo "new: $new"; [ "$new" -gt 0 ] || exit 0
+          cd "$work"; touch .nojekyll
+          echo '<!doctype html><meta charset="utf-8"><title>Liuwa Pod audio</title><p>Earlier episodes of <a href="https://liuwa.co.zm/pod/">Liuwa Pod</a>.' > index.html
+          git init -q -b audio
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A; git commit -qm "audio: $(ls *.mp3 | wc -l | tr -d ' ') episodes"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" audio:audio
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" >/dev/null || echo "pages will build on its own"
